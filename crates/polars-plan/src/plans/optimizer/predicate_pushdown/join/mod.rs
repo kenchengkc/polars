@@ -275,9 +275,6 @@ pub(super) fn process_join(
             // This will cause predicates referring to LHS join keys to also be pushed to the RHS table.
             if match &options.args.how {
                 Left | Inner | Full => true,
-
-                // Asof matches `by` keys on their physical values, so a cast to the other
-                // logical dtype can change the value.
                 #[cfg(feature = "asof_join")]
                 AsOf(_) => !dtypes_differ,
                 #[cfg(feature = "semi_anti_join")]

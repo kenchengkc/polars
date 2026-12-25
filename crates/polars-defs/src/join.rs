@@ -5,6 +5,8 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use polars_core::datatypes::BooleanChunked;
+#[cfg(feature = "asof_join")]
+use polars_core::datatypes::DataType;
 use polars_core::frame::DataFrame;
 #[cfg(feature = "asof_join")]
 use polars_core::scalar::Scalar;
@@ -465,6 +467,28 @@ pub struct AsOfOptions {
     /// Allow equal matches
     pub allow_eq: bool,
     pub check_sortedness: bool,
+}
+
+#[cfg(feature = "asof_join")]
+pub fn check_asof_by_dtype(left: &DataType, right: &DataType) -> PolarsResult<()> {
+    use polars_error::PolarsError;
+
+    if left == right {
+        return Ok(());
+    }
+
+    let detail = if left.is_enum() && right.is_enum() {
+        "Enum categories must match in the same order".to_string()
+    } else {
+        format!("`{}` and `{}`", left.pretty_format(), right.pretty_format())
+    };
+    let msg = format!("mismatching dtypes in 'by' parameter of asof-join: {detail}").into();
+    // Preserve ComputeError for mismatches already detected on physical keys.
+    if left.to_physical() != right.to_physical() {
+        Err(PolarsError::ComputeError(msg))
+    } else {
+        Err(PolarsError::SchemaMismatch(msg))
+    }
 }
 
 #[cfg(feature = "asof_join")]

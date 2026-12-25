@@ -7,6 +7,7 @@ use polars_core::series::BitRepr;
 use polars_core::utils::flatten::flatten_nullable;
 use polars_core::utils::split_and_flatten;
 use polars_core::with_match_physical_float_polars_type;
+use polars_defs::join::check_asof_by_dtype;
 use polars_utils::abs_diff::AbsDiff;
 use polars_utils::hashing::{DirtyHash, hash_to_partition};
 use polars_utils::nulls::IsNull;
@@ -207,8 +208,8 @@ where
 }
 
 fn dispatch_join_by_type(
-    left_by: &mut DataFrame,
-    right_by: &mut DataFrame,
+    left_by: &DataFrame,
+    right_by: &DataFrame,
     join: &JoinFn,
 ) -> PolarsResult<IdxArr> {
     let out = if left_by.width() == 1 {
@@ -216,9 +217,6 @@ fn dispatch_join_by_type(
         let right_by_s = right_by.columns()[0].to_physical_repr();
         let left_dtype = left_by_s.dtype();
         let right_dtype = right_by_s.dtype();
-        polars_ensure!(left_dtype == right_dtype,
-            ComputeError: "mismatching dtypes in 'by' parameter of asof-join: `{left_dtype}` and `{right_dtype}`",
-        );
         match left_dtype {
             DataType::String => {
                 let left_by = &left_by_s.str().unwrap().as_binary();
@@ -269,22 +267,12 @@ fn dispatch_join_by_type(
             },
         }
     } else {
-        for (lhs, rhs) in left_by.columns().iter().zip(right_by.columns()) {
-            polars_ensure!(lhs.dtype() == rhs.dtype(),
-                ComputeError: "mismatching dtypes in 'by' parameter of asof-join: `{}` and `{}`", lhs.dtype(), rhs.dtype()
-            );
-        }
-
         // TODO: @scalar-opt.
         let left_by_series: Vec<_> = left_by.materialized_column_iter().cloned().collect();
         let right_by_series: Vec<_> = right_by.materialized_column_iter().cloned().collect();
         let (lhs_keys, rhs_keys) = prepare_keys_multiple(&left_by_series, &right_by_series, false)?;
         if lhs_keys.dtype() != &DataType::BinaryOffset {
-            return dispatch_join_by_type(
-                &mut lhs_keys.into_frame(),
-                &mut rhs_keys.into_frame(),
-                join,
-            );
+            return dispatch_join_by_type(&lhs_keys.into_frame(), &rhs_keys.into_frame(), join);
         }
         asof_join_by_binary::<BinaryOffsetType>(
             lhs_keys.binary_offset().unwrap(),
@@ -298,8 +286,8 @@ fn dispatch_join_by_type(
 fn dispatch_join_strategy<T: PolarsDataType>(
     left_asof: &ChunkedArray<T>,
     right_asof: &Series,
-    left_by: &mut DataFrame,
-    right_by: &mut DataFrame,
+    left_by: &DataFrame,
+    right_by: &DataFrame,
     strategy: AsofStrategy,
     allow_eq: bool,
 ) -> PolarsResult<IdxArr>
@@ -327,8 +315,8 @@ where
 fn dispatch_join_strategy_numeric<T: PolarsNumericType>(
     left_asof: &ChunkedArray<T>,
     right_asof: &Series,
-    left_by: &mut DataFrame,
-    right_by: &mut DataFrame,
+    left_by: &DataFrame,
+    right_by: &DataFrame,
     strategy: AsofStrategy,
     tolerance: Option<AnyValue<'static>>,
     allow_eq: bool,
@@ -364,8 +352,8 @@ fn dispatch_join_strategy_numeric<T: PolarsNumericType>(
 fn dispatch_join_type(
     left_asof: &Series,
     right_asof: &Series,
-    left_by: &mut DataFrame,
-    right_by: &mut DataFrame,
+    left_by: &DataFrame,
+    right_by: &DataFrame,
     strategy: AsofStrategy,
     tolerance: Option<AnyValue<'static>>,
     allow_eq: bool,
@@ -516,22 +504,17 @@ pub trait AsofJoinBy: IntoDf {
             !(left_by.is_empty() && right_by.is_empty()),
         )?;
 
-        let mut left_by = self_df.select(left_by)?;
-        let mut right_by = other_df.select(right_by)?;
-
-        for (l, r) in unsafe { left_by.columns_mut() }
-            .iter_mut()
-            .zip(unsafe { right_by.columns_mut() }.iter_mut())
-        {
-            *l = l.to_physical_repr();
-            *r = r.to_physical_repr();
+        let left_by = self_df.select(left_by)?;
+        let right_by = other_df.select(right_by)?;
+        for (l, r) in left_by.columns().iter().zip(right_by.columns()) {
+            check_asof_by_dtype(l.dtype(), r.dtype())?;
         }
 
         let right_join_tuples = dispatch_join_type(
             &left_asof,
             &right_asof,
-            &mut left_by,
-            &mut right_by,
+            &left_by,
+            &right_by,
             strategy,
             tolerance,
             allow_eq,
@@ -608,6 +591,30 @@ impl AsofJoinBy for DataFrame {}
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[cfg(feature = "dtype-date")]
+    #[test]
+    fn test_asof_by_logical_dtype() -> PolarsResult<()> {
+        let left = df!("t" => [1], "g" => [0i32])?;
+        let mut right = left.clone();
+        right.try_apply("g", |s| s.cast(&DataType::Date))?;
+
+        let err = left
+            .join_asof_by(
+                &right,
+                "t",
+                "t",
+                ["g"],
+                ["g"],
+                AsofStrategy::Backward,
+                None,
+                true,
+                false,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("mismatching dtypes in 'by'"));
+        Ok(())
+    }
 
     #[test]
     fn test_asof_by() -> PolarsResult<()> {

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         JoinStrategy,
         MaintainOrderJoin,
         PolarsDataType,
+        TimeUnit,
     )
 
 
@@ -5157,16 +5158,21 @@ def test_join_key_predicate_keeps_key_dtype(
 
 
 @pytest.mark.parametrize("engine", ["in-memory", "streaming"])
-def test_join_asof_by_key_predicate_other_time_unit(engine: EngineType) -> None:
+@pytest.mark.parametrize("unit", ["ms", "us"])
+def test_join_asof_by_key_predicate(engine: EngineType, unit: TimeUnit) -> None:
     left = pl.LazyFrame({"t": [1], "x": pl.Series([1000], dtype=pl.Datetime("ms"))})
     right = pl.LazyFrame(
-        {"t": [1], "y": pl.Series([1000], dtype=pl.Datetime("us")), "v": [42]}
+        {"t": [1], "y": pl.Series([1000], dtype=pl.Datetime(unit)), "v": [42]}
     )
     q = left.join_asof(
         right, on="t", by_left="x", by_right="y", check_sortedness=False
     ).filter(pl.col("x").cast(pl.Int64) == 1000)
 
-    assert q.collect(engine=engine)["v"].to_list() == [42]
+    if unit == "ms":
+        assert q.collect(engine=engine)["v"].to_list() == [42]
+    else:
+        with pytest.raises(SchemaError, match="mismatching dtypes in 'by' parameter"):
+            q.collect(engine=engine)
 
 
 @pytest.mark.parametrize("engine", ["in-memory", "streaming"])

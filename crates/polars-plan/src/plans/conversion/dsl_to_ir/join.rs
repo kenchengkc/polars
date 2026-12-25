@@ -126,6 +126,12 @@ pub fn resolve_join(
                     );
                     validate_columns_in_input(l, &schema_left, "asof_join")?;
                     validate_columns_in_input(r, &schema_right, "asof_join")?;
+                    for (left, right) in l.iter().zip(r) {
+                        polars_defs::join::check_asof_by_dtype(
+                            schema_left.try_get(left)?,
+                            schema_right.try_get(right)?,
+                        )?;
+                    }
                 },
                 _ => {
                     polars_bail!(InvalidOperation: "expected both 'by_left' and 'by_right' to be set in 'asof_join'")

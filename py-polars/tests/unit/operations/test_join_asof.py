@@ -187,6 +187,34 @@ def test_join_asof_mismatched_dtypes() -> None:
         df1.join_asof(df2, on="time", by="group", strategy="forward")
 
 
+@pytest.mark.parametrize("by", [["g"], ["k", "g"]])
+def test_join_asof_by_enum_categories_31829(by: list[str]) -> None:
+    left = pl.DataFrame(
+        {"t": [1, 1], "k": [0, 0], "g": ["x", "y"]},
+        schema_overrides={"g": pl.Enum(["x", "y"])},
+    )
+    right = left.with_columns(v=pl.col("g").cast(pl.String))
+    result = left.join_asof(right, on="t", by=by, check_sortedness=False)
+    assert result["v"].to_list() == ["x", "y"]
+
+    right = right.with_columns(pl.col("g").cast(pl.Enum(["y", "x"])))
+    with pytest.raises(pl.exceptions.SchemaError, match="Enum categories must match"):
+        left.join_asof(right, on="t", by=by, check_sortedness=False)
+
+
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+def test_join_asof_by_datetime_units_31829(engine: EngineType) -> None:
+    left = pl.LazyFrame({"t": [1], "g": [datetime(2024, 1, 1)]}).set_sorted("g")
+    right = left.with_columns(pl.col("g").dt.cast_time_unit("ms")).set_sorted("g")
+
+    with pytest.raises(
+        pl.exceptions.SchemaError, match="mismatching dtypes in 'by' parameter"
+    ):
+        left.join_asof(right, on="t", by="g", check_sortedness=False).collect(
+            engine=engine
+        )
+
+
 def test_join_asof_floats() -> None:
     df1 = pl.DataFrame({"a": [1.0, 2.0, 3.0], "b": ["lrow1", "lrow2", "lrow3"]})
     df2 = pl.DataFrame({"a": [0.59, 1.49, 2.89], "b": ["rrow1", "rrow2", "rrow3"]})
